@@ -12,13 +12,13 @@ Python CLI tool that uses Claude to answer natural language questions about medi
 
 ## Project Structure
 ```
-src/dataclaude/
-├── __init__.py    # Package marker
-├── __main__.py    # Allows `python -m dataclaude`
-├── cli.py         # Click CLI commands (seed, chat)
-├── db.py          # Database connection, schema, query execution
-├── seed.py        # Synthetic data generation
-└── agent.py       # Claude API conversation logic
+dataclaude/           # Flat layout (no src/)
+├── __init__.py       # Package marker
+├── __main__.py       # Allows `python -m dataclaude`
+├── cli.py            # Click CLI commands (seed, chat)
+├── db.py             # Database connection, schema, query execution
+├── seed.py           # Synthetic data generation
+└── agent.py          # Claude API conversation logic
 ```
 
 ## Commands
