@@ -79,6 +79,19 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
     return "\n".join(lines)
 
 
+def get_db_stats(conn: sqlite3.Connection) -> dict:
+    """Return summary stats about the database for the intro banner."""
+    count = conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0]
+    date_range = conn.execute(
+        "SELECT MIN(claim_date), MAX(claim_date) FROM claims"
+    ).fetchone()
+    return {
+        "row_count": count,
+        "date_min": date_range[0],
+        "date_max": date_range[1],
+    }
+
+
 def execute_query(conn: sqlite3.Connection, sql: str) -> dict:
     """Execute a read-only SQL query and return results as a dict.
 

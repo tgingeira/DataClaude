@@ -1,13 +1,45 @@
 """Claude API conversation logic with SQL tool use."""
 
 import json
+import re
 import sqlite3
+from dataclasses import dataclass
+from typing import Generator
 
 import anthropic
 
 from .db import execute_query, get_schema_description
 
-MODEL = "claude-sonnet-4-5-20250929"
+MODELS = {
+    "sonnet": {
+        "id": "claude-sonnet-4-5-20250929",
+        "name": "Claude Sonnet 4.5",
+        "description": "Balanced speed and accuracy",
+        "strengths": "Good SQL generation, fast responses, cost-effective",
+        "weaknesses": "May miss nuance in complex multi-step analysis",
+        "price_input": 3.0,
+        "price_output": 15.0,
+    },
+    "haiku": {
+        "id": "claude-haiku-4-5-20251001",
+        "name": "Claude Haiku 4.5",
+        "description": "Fastest and cheapest",
+        "strengths": "Very fast, lowest cost, great for simple counts and lookups",
+        "weaknesses": "Less accurate on complex queries, may need corrections",
+        "price_input": 0.80,
+        "price_output": 4.0,
+    },
+    "opus": {
+        "id": "claude-opus-4-6",
+        "name": "Claude Opus 4.6",
+        "description": "Most capable",
+        "strengths": "Best at complex analysis, multi-step reasoning, detailed insights",
+        "weaknesses": "Slowest, most expensive",
+        "price_input": 15.0,
+        "price_output": 75.0,
+    },
+}
+DEFAULT_MODEL = "sonnet"
 
 EXECUTE_SQL_TOOL = {
     "name": "execute_sql",
@@ -27,6 +59,41 @@ EXECUTE_SQL_TOOL = {
     },
 }
 
+FOLLOWUP_INSTRUCTION = (
+    "\n\nAfter answering, always suggest 3 natural follow-up questions the user might ask. "
+    "Format them at the very end of your response like this:\n"
+    "---\n"
+    "[1] First follow-up question?\n"
+    "[2] Second follow-up question?\n"
+    "[3] Third follow-up question?"
+)
+
+
+@dataclass
+class ChatResponse:
+    """Response from a single ask() call."""
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass
+class StreamEvent:
+    """Event emitted during streaming."""
+    type: str  # "text_delta", "tool_start", "tool_result", "done"
+    data: str = ""
+
+
+def parse_followups(text: str) -> tuple[str, list[str]]:
+    """Split response text into clean text and follow-up suggestions."""
+    pattern = r"\n---\n\[1\]\s*(.+?)\n\[2\]\s*(.+?)\n\[3\]\s*(.+?)$"
+    match = re.search(pattern, text.strip())
+    if match:
+        clean = text[:match.start()].rstrip()
+        followups = [match.group(1).strip(), match.group(2).strip(), match.group(3).strip()]
+        return clean, followups
+    return text, []
+
 
 def build_system_prompt(conn: sqlite3.Connection) -> str:
     """Build the system prompt with database schema and instructions."""
@@ -43,46 +110,71 @@ def build_system_prompt(conn: sqlite3.Connection) -> str:
         "- Only use SELECT statements\n"
         "- The claim_date column uses ISO format (YYYY-MM-DD)\n"
         "- Use SQLite-compatible SQL syntax\n"
-        "- If a query returns too many rows, use LIMIT"
+        "- If a query returns too many rows, use LIMIT\n\n"
+        "You are strictly a medical claims data analyst. You must ONLY answer questions "
+        "related to the medical claims data in the database. If a user asks about anything "
+        "unrelated to the claims data (e.g., general knowledge, coding, creative writing), "
+        "politely decline and remind them this tool is for medical claims analysis only. "
+        "Do not generate code, write stories, or answer questions outside the scope of "
+        "this database."
+        + FOLLOWUP_INSTRUCTION
     )
 
 
 def handle_tool_call(
     conn: sqlite3.Connection, tool_name: str, tool_input: dict
-) -> str:
-    """Execute a tool call and return the result as a string."""
+) -> tuple[str, dict | None]:
+    """Execute a tool call and return the result string and raw result dict."""
     if tool_name != "execute_sql":
-        return json.dumps({"error": f"Unknown tool: {tool_name}"})
+        return json.dumps({"error": f"Unknown tool: {tool_name}"}), None
 
     query = tool_input.get("query", "")
     try:
         result = execute_query(conn, query)
-        return json.dumps(result, default=str)
+        return json.dumps(result, default=str), result
     except (ValueError, sqlite3.Error) as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}), None
 
 
 class ChatAgent:
     """Manages a conversation with Claude about the claims database."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, model: str = DEFAULT_MODEL):
         self.conn = conn
         self.client = anthropic.Anthropic()
+        self.model_key = model
+        self.model_config = MODELS[model]
         self.system_prompt = build_system_prompt(conn)
         self.messages: list[dict] = []
+        self.total_input_tokens = 0
+        self.total_output_tokens = 0
+        self.last_query_result: dict | None = None
 
-    def ask(self, question: str) -> str:
-        """Send a question and return Claude's final text response."""
+    def load_session_data(self, session_data: dict) -> None:
+        """Restore messages and token counts from a saved session."""
+        self.messages = session_data.get("messages", [])
+        self.total_input_tokens = session_data.get("total_input_tokens", 0)
+        self.total_output_tokens = session_data.get("total_output_tokens", 0)
+
+    def ask(self, question: str) -> ChatResponse:
+        """Send a question and return Claude's final text response with token usage."""
         self.messages.append({"role": "user", "content": question})
+        self.last_query_result = None
+
+        call_input_tokens = 0
+        call_output_tokens = 0
 
         while True:
             response = self.client.messages.create(
-                model=MODEL,
+                model=self.model_config["id"],
                 max_tokens=4096,
                 system=self.system_prompt,
                 tools=[EXECUTE_SQL_TOOL],
                 messages=self.messages,
             )
+
+            call_input_tokens += response.usage.input_tokens
+            call_output_tokens += response.usage.output_tokens
 
             # Collect the assistant message
             self.messages.append({"role": "assistant", "content": response.content})
@@ -92,19 +184,107 @@ class ChatAgent:
                 tool_results = []
                 for block in response.content:
                     if block.type == "tool_use":
-                        result = handle_tool_call(
+                        result_str, result_dict = handle_tool_call(
                             self.conn, block.name, block.input
                         )
+                        if result_dict is not None:
+                            self.last_query_result = result_dict
                         tool_results.append({
                             "type": "tool_result",
                             "tool_use_id": block.id,
-                            "content": result,
+                            "content": result_str,
                         })
                 self.messages.append({"role": "user", "content": tool_results})
                 continue
+
+            # Accumulate session totals
+            self.total_input_tokens += call_input_tokens
+            self.total_output_tokens += call_output_tokens
 
             # Extract text response
             text_parts = [
                 block.text for block in response.content if block.type == "text"
             ]
-            return "\n".join(text_parts)
+            return ChatResponse(
+                text="\n".join(text_parts),
+                input_tokens=call_input_tokens,
+                output_tokens=call_output_tokens,
+            )
+
+    def ask_stream(self, question: str) -> Generator[StreamEvent, None, ChatResponse]:
+        """Stream a response, yielding events. Final return is the ChatResponse."""
+        self.messages.append({"role": "user", "content": question})
+        self.last_query_result = None
+
+        call_input_tokens = 0
+        call_output_tokens = 0
+
+        while True:
+            with self.client.messages.stream(
+                model=self.model_config["id"],
+                max_tokens=4096,
+                system=self.system_prompt,
+                tools=[EXECUTE_SQL_TOOL],
+                messages=self.messages,
+            ) as stream:
+                # Yield text deltas as they arrive
+                for text in stream.text_stream:
+                    yield StreamEvent(type="text_delta", data=text)
+
+                # Get the final message for metadata
+                response = stream.get_final_message()
+
+            call_input_tokens += response.usage.input_tokens
+            call_output_tokens += response.usage.output_tokens
+
+            self.messages.append({"role": "assistant", "content": response.content})
+
+            if response.stop_reason == "tool_use":
+                tool_results = []
+                for block in response.content:
+                    if block.type == "tool_use":
+                        yield StreamEvent(type="tool_start", data=block.name)
+                        result_str, result_dict = handle_tool_call(
+                            self.conn, block.name, block.input
+                        )
+                        if result_dict is not None:
+                            self.last_query_result = result_dict
+                        tool_results.append({
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": result_str,
+                        })
+                        yield StreamEvent(type="tool_result", data=result_str)
+                self.messages.append({"role": "user", "content": tool_results})
+                continue
+
+            # Accumulate session totals
+            self.total_input_tokens += call_input_tokens
+            self.total_output_tokens += call_output_tokens
+
+            text_parts = [
+                block.text for block in response.content if block.type == "text"
+            ]
+            full_text = "\n".join(text_parts)
+
+            yield StreamEvent(type="done", data=full_text)
+
+            return ChatResponse(
+                text=full_text,
+                input_tokens=call_input_tokens,
+                output_tokens=call_output_tokens,
+            )
+
+    def get_session_usage(self) -> dict:
+        """Return session totals and estimated cost."""
+        price_in = self.model_config["price_input"]
+        price_out = self.model_config["price_output"]
+        cost = (
+            self.total_input_tokens * price_in / 1_000_000
+            + self.total_output_tokens * price_out / 1_000_000
+        )
+        return {
+            "input_tokens": self.total_input_tokens,
+            "output_tokens": self.total_output_tokens,
+            "estimated_cost": cost,
+        }
