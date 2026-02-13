@@ -1,0 +1,18 @@
+[project]
+name = "dataclaude"
+version = "0.1.0"
+description = "CLI tool that uses Claude to answer questions about medical claims data stored in SQLite"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic",
+    "click",
+    "rich",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.2,<0.11.0"]
+build-backend = "uv_build"
+
+[project.scripts]
+dataclaude = "dataclaude.cli:cli"
