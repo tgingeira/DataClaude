@@ -1,5 +1,5 @@
 """Allow running as `python -m dataclaude`."""
 
-from .cli import cli
+from dataclaude.cli import cli
 
 cli()
