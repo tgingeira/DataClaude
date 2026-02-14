@@ -381,10 +381,10 @@ def cli():
 
 @cli.command()
 def seed():
-    """Generate the SQLite database with ~10,000 synthetic medical claims."""
-    console.print("[bold]Seeding database...[/bold]")
-    generate_claims()
-    console.print(f"[green]Done![/green] Created {DB_PATH} with 10,000 claims.")
+    """Generate the SQLite database with synthetic medical claims data."""
+    console.print("[bold]Seeding database (7 tables)...[/bold]")
+    num_claims = generate_claims()
+    console.print(f"[green]Done![/green] Created {DB_PATH} with {num_claims:,} claims.")
 
 
 @cli.command()

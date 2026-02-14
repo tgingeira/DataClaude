@@ -32,8 +32,11 @@ def show_intro(
 
     info_line = (
         f"[bold]{stats['row_count']:,}[/bold] claims  "
-        f"[dim]|[/dim]  {stats['date_min']} → {stats['date_max']}  "
-        f"[dim]|[/dim]  Model: [bold cyan]{model_name}[/bold cyan]  "
+        f"[dim]|[/dim]  [bold]{stats['patients']:,}[/bold] patients  "
+        f"[dim]|[/dim]  [bold]{stats['providers']:,}[/bold] providers  "
+        f"[dim]|[/dim]  [bold]{stats['countries']:,}[/bold] countries  "
+        f"[dim]|[/dim]  {stats['date_min']} → {stats['date_max']}\n"
+        f"Model: [bold cyan]{model_name}[/bold cyan]  "
         f"[dim]|[/dim]  v{version}"
     )
 
