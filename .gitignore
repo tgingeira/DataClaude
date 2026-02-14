@@ -8,3 +8,4 @@ data/sessions/
 data/.dataclaude_history
 data/export_*.csv
 .env
+.claude/
