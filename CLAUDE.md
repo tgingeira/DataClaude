@@ -1,7 +1,7 @@
 # DataClaude — Project Conventions
 
 ## Overview
-Python CLI tool that uses Claude to answer natural language questions about medical claims data in SQLite.
+Python CLI tool that uses Claude to answer natural language questions about a normalized medical claims database (7 tables) in SQLite.
 
 ## Tech Stack
 - **Python 3.13+** managed by `uv`
@@ -20,7 +20,7 @@ dataclaude/           # Flat layout (no src/)
 ├── __main__.py       # Allows `python -m dataclaude`
 ├── cli.py            # Click CLI commands (seed, chat), REPL loop, all command handlers
 ├── db.py             # Database connection, schema, query execution, stats
-├── seed.py           # Synthetic data generation
+├── seed.py           # Synthetic data generation (7 tables, 15k claims)
 ├── agent.py          # Claude API conversation logic (sync + streaming)
 ├── banner.py         # Intro screen with Unicode block art + DB stats
 ├── bookmarks.py      # Canned query definitions (/q command)
@@ -30,7 +30,7 @@ dataclaude/           # Flat layout (no src/)
 
 ## Commands
 ```bash
-uv run dataclaude seed    # Generate SQLite DB with ~10k claims
+uv run dataclaude seed    # Generate SQLite DB with 7 tables (~15k claims)
 uv run dataclaude chat    # Start interactive chat REPL
 ```
 
@@ -47,6 +47,15 @@ uv run dataclaude chat    # Start interactive chat REPL
 | `export` | Export last query result to CSV |
 | `1`, `2`, `3` | Select a follow-up suggestion |
 | `quit` / `exit` | Exit (prompts to save session) |
+
+## Database Schema (7 tables)
+- **countries** (14) — code, name, region (US, CA, GB, DE, JP, IN, etc.)
+- **providers** (200) — name, specialty, facility_type, country_id FK
+- **plans** (8) — name, tier (bronze/silver/gold/platinum), premium, deductible, oop_max
+- **benefit_categories** (5) — medical, dental, vision, pharmacy, mental_health
+- **plan_benefits** (40) — plan_id FK × benefit_category_id FK → coverage_pct, copay, annual_limit
+- **patients** (500) — patient_id (text), date_of_birth, gender, country_id FK, plan_id FK
+- **claims** (15k) — patient_id (integer FK), provider_id FK, benefit_category_id FK, claim_date, payment_date, diagnosis, amount_billed, amount_paid_to_provider, amount_reimbursed_to_patient, patient_responsibility, claim_status
 
 ## Key Conventions
 - All SQL execution is **read-only** (SELECT only) in chat mode
