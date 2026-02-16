@@ -31,7 +31,7 @@ SQL_MODES = ("off", "on-error", "always")
 
 SLASH_COMMANDS = [
     "/schema", "/save", "/load", "/chart", "/compare",
-    "/q", "/sql", "/help", "export", "quit", "exit",
+    "/q", "/sql", "/cost", "/help", "export", "quit", "exit",
 ]
 
 
@@ -372,6 +372,7 @@ def show_help() -> None:
     table.add_row("/load", "Load a saved session")
     table.add_row("/compare", "Compare 2 models on the same question")
     table.add_row("/sql", "Toggle SQL display (off → on-error → always)")
+    table.add_row("/cost", "Show session token usage and estimated cost")
     table.add_row("/help", "Show this help")
     table.add_row("export", "Export last query result to CSV")
     table.add_row("quit / exit", "Exit the chat")
@@ -572,6 +573,18 @@ def chat(model, show_sql, no_history, no_save_prompt):
             idx = SQL_MODES.index(sql_mode)
             sql_mode = SQL_MODES[(idx + 1) % len(SQL_MODES)]
             console.print(f"[bold]SQL display:[/bold] {sql_mode}")
+            continue
+
+        if stripped == "/cost":
+            usage = agent.get_session_usage()
+            if usage["input_tokens"] == 0:
+                console.print("[dim]No API calls yet.[/dim]")
+            else:
+                console.print(
+                    f"[bold]Session total:[/bold] {usage['input_tokens']:,} in / "
+                    f"{usage['output_tokens']:,} out — "
+                    f"Estimated cost: {format_cost(usage['estimated_cost'])}"
+                )
             continue
 
         if stripped == "export":
