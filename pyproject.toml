@@ -1,6 +1,6 @@
 [project]
 name = "dataclaude"
-version = "0.1.0"
+version = "0.2.0"
 description = "CLI tool that uses Claude to answer questions about medical claims data stored in SQLite"
 readme = "README.md"
 requires-python = ">=3.13"

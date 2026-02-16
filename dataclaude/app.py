@@ -107,8 +107,8 @@ class StreamAdapter:
                     yield event.data
                 elif event.type == "tool_start":
                     yield "\n\n*Querying database...*\n\n"
-        except Exception:
-            pass
+        except Exception as e:
+            yield f"\n\n**Error:** {e}\n\n"
 
 
 # ── Helper: rebuild display messages from loaded session ──────────────────────

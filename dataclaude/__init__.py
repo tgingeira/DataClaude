@@ -9,7 +9,7 @@ __version__ = "0.2.0"
 # Note: this reads a real env var, not .env (load_dotenv runs later in the CLI).
 DATA_DIR = Path(
     os.environ.get("DATACLAUDE_DATA_DIR")
-    or Path(__file__).resolve().parent.parent / "data"
+    or Path.home() / ".dataclaude" / "data"
 ).resolve()
 DB_PATH = DATA_DIR / "claims.db"
 SESSIONS_DIR = DATA_DIR / "sessions"

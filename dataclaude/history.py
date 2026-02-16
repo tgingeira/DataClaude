@@ -1,6 +1,7 @@
 """Session save/load to JSON files."""
 
 import json
+import re
 from datetime import datetime
 
 from . import SESSIONS_DIR
@@ -36,7 +37,8 @@ def save_session(
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    slug = name.replace(" ", "-").lower() if name else "session"
+    slug = re.sub(r"[^a-z0-9_-]", "", name.replace(" ", "-").lower()) if name else "session"
+    slug = slug or "session"
     filename = f"{timestamp}_{slug}.json"
     path = SESSIONS_DIR / filename
 

@@ -83,14 +83,15 @@ uv run python -m dataclaude chat
 
 ## Key Conventions
 - All SQL execution is **read-only** (SELECT only) in chat mode
-- Database lives at `data/claims.db` (gitignored)
+- Data directory defaults to `~/.dataclaude/data/` (override with `DATACLAUDE_DATA_DIR` env var)
+- Database lives at `<DATA_DIR>/claims.db`
 - `ANTHROPIC_API_KEY` loaded from `.env` via python-dotenv or from environment
 - Default model: `claude-sonnet-4-5-20250929`
 - Seed uses fixed random seed (42) for reproducibility
 - Responses are streamed via `Rich.Live` with progressive Markdown rendering
 - Claude suggests 3 follow-up questions after each answer
-- Sessions saved to `data/sessions/` as JSON
-- REPL history persisted at `data/.dataclaude_history`
+- Sessions saved to `<DATA_DIR>/sessions/` as JSON
+- REPL history persisted at `<DATA_DIR>/.dataclaude_history`
 
 ## Web GUI (Streamlit)
 Optional browser-based interface. Install with `uv sync --extra web`, launch with `uv run dataclaude web`.
