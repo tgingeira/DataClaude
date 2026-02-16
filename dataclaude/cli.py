@@ -19,20 +19,19 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .db import DB_PATH, get_connection, get_schema_description
-from .seed import generate_claims
+from . import DATA_DIR, DB_PATH, HISTORY_FILE
+from .db import get_connection, get_schema_description
 
 console = Console()
 
 MODEL_ORDER = ["sonnet", "haiku", "opus"]
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-HISTORY_FILE = DATA_DIR / ".dataclaude_history"
-
 # All slash commands for tab completion
+SQL_MODES = ("off", "on-error", "always")
+
 SLASH_COMMANDS = [
     "/schema", "/save", "/load", "/chart", "/compare",
-    "/q", "/help", "export", "quit", "exit",
+    "/q", "/sql", "/help", "export", "quit", "exit",
 ]
 
 
@@ -126,12 +125,13 @@ def build_completer() -> WordCompleter:
     return WordCompleter(words, sentence=True)
 
 
-def stream_response(agent, question: str) -> "ChatResponse":
+def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatResponse":
     """Stream a response with Rich Live display. Returns the ChatResponse."""
     from .agent import ChatResponse
 
     accumulated_text = ""
     result = None
+    pending_sql = ""  # stash SQL from tool_start for on-error mode
 
     gen = agent.ask_stream(question)
     try:
@@ -147,6 +147,9 @@ def stream_response(agent, question: str) -> "ChatResponse":
                     accumulated_text += event.data
                     live.update(Markdown(accumulated_text))
                 elif event.type == "tool_start":
+                    pending_sql = event.sql
+                    if sql_mode == "always" and event.sql:
+                        console.print(Markdown(f"```sql\n{event.sql}\n```"))
                     live.update(
                         Text.from_markup(
                             accumulated_text + "\n\n[bold yellow]Querying database...[/bold yellow]"
@@ -155,6 +158,9 @@ def stream_response(agent, question: str) -> "ChatResponse":
                         )
                     )
                 elif event.type == "tool_result":
+                    if sql_mode == "on-error" and event.error and pending_sql:
+                        console.print(Markdown(f"**Failed SQL:**\n```sql\n{pending_sql}\n```"))
+                    pending_sql = ""
                     accumulated_text = ""
                 elif event.type == "done":
                     live.update(Markdown(event.data))
@@ -175,7 +181,7 @@ def handle_schema_command(conn) -> None:
     console.print()
 
 
-def handle_bookmarks_command(agent, question_arg: str | None) -> "ChatResponse | None":
+def handle_bookmarks_command(agent, question_arg: str | None, sql_mode: str = "off") -> "ChatResponse | None":
     """Handle /q command. Returns ChatResponse if a query was run, else None."""
     from .bookmarks import BOOKMARKS, get_bookmark
 
@@ -196,7 +202,7 @@ def handle_bookmarks_command(agent, question_arg: str | None) -> "ChatResponse |
         return None
 
     console.print(f"[bold blue]Running:[/bold blue] {bookmark.question}\n")
-    return stream_response(agent, bookmark.question)
+    return stream_response(agent, bookmark.question, sql_mode=sql_mode)
 
 
 def handle_save_command(agent, name_arg: str | None) -> None:
@@ -365,6 +371,7 @@ def show_help() -> None:
     table.add_row("/save [name]", "Save current session")
     table.add_row("/load", "Load a saved session")
     table.add_row("/compare", "Compare 2 models on the same question")
+    table.add_row("/sql", "Toggle SQL display (off → on-error → always)")
     table.add_row("/help", "Show this help")
     table.add_row("export", "Export last query result to CSV")
     table.add_row("quit / exit", "Exit the chat")
@@ -379,12 +386,67 @@ def cli():
     load_dotenv()
 
 
+def _ensure_db_or_seed() -> bool:
+    """Check if the DB exists; offer to seed if not. Returns True if DB is ready."""
+    if DB_PATH.exists():
+        return True
+
+    console.print("[yellow]Database not found.[/yellow]")
+    choice = console.input("Generate sample data now? (Y/n): ").strip().lower()
+    if choice in ("", "y", "yes"):
+        from .seed import generate_claims
+
+        console.print("[bold]Seeding database (7 tables)...[/bold]")
+        num_claims = generate_claims()
+        console.print(f"[green]Done![/green] Created {DB_PATH} with {num_claims:,} claims.\n")
+        return True
+    else:
+        console.print("Run [bold]dataclaude seed[/bold] when you're ready.")
+        return False
+
+
 @cli.command()
 def seed():
     """Generate the SQLite database with synthetic medical claims data."""
+    from .seed import generate_claims
+
     console.print("[bold]Seeding database (7 tables)...[/bold]")
     num_claims = generate_claims()
     console.print(f"[green]Done![/green] Created {DB_PATH} with {num_claims:,} claims.")
+
+
+@cli.command()
+def init():
+    """Validate environment setup: API key, database, optional web deps."""
+    ok = True
+
+    # 1. API key
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        console.print("[green]\u2714[/green] ANTHROPIC_API_KEY is set")
+    else:
+        console.print("[red]\u2718[/red] ANTHROPIC_API_KEY is not set")
+        ok = False
+
+    # 2. Database
+    if DB_PATH.exists():
+        console.print(f"[green]\u2714[/green] Database exists at {DB_PATH}")
+    else:
+        console.print(f"[red]\u2718[/red] Database not found at {DB_PATH}")
+        if not _ensure_db_or_seed():
+            ok = False
+
+    # 3. Optional web deps
+    try:
+        import streamlit  # noqa: F401
+        console.print("[green]\u2714[/green] Streamlit is installed (web GUI available)")
+    except ImportError:
+        console.print("[yellow]\u2022[/yellow] Streamlit not installed (install with: uv sync --extra web)")
+
+    if ok:
+        console.print("\n[green bold]All set![/green bold] Run [bold]dataclaude chat[/bold] to start.")
+    else:
+        console.print("\n[red]Some checks failed.[/red] Fix the issues above and run [bold]dataclaude init[/bold] again.")
+        sys.exit(1)
 
 
 @cli.command()
@@ -394,7 +456,15 @@ def seed():
     default=None,
     help="Model to use (sonnet, haiku, opus). Shows picker if omitted.",
 )
-def chat(model):
+@click.option(
+    "--show-sql",
+    type=click.Choice(SQL_MODES, case_sensitive=False),
+    default="off",
+    help="Show SQL queries: always, on-error, or off (default).",
+)
+@click.option("--no-history", is_flag=True, help="Don't persist REPL history to disk.")
+@click.option("--no-save-prompt", is_flag=True, help="Skip the save-session prompt on exit.")
+def chat(model, show_sql, no_history, no_save_prompt):
     """Start an interactive chat session to query claims data."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         console.print(
@@ -402,10 +472,7 @@ def chat(model):
         )
         sys.exit(1)
 
-    if not DB_PATH.exists():
-        console.print(
-            "[red]Error:[/red] Database not found. Run [bold]dataclaude seed[/bold] first."
-        )
+    if not _ensure_db_or_seed():
         sys.exit(1)
 
     from .agent import ChatAgent, MODELS, parse_followups
@@ -430,13 +497,19 @@ def chat(model):
     )
 
     # Set up prompt_toolkit session with history and completion
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if no_history:
+        from prompt_toolkit.history import InMemoryHistory
+        history = InMemoryHistory()
+    else:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        history = FileHistory(str(HISTORY_FILE))
     prompt_session = PromptSession(
-        history=FileHistory(str(HISTORY_FILE)),
+        history=history,
         completer=build_completer(),
     )
 
     last_followups: list[str] = []
+    sql_mode = show_sql  # mutable: toggled by /sql command
 
     while True:
         try:
@@ -464,13 +537,14 @@ def chat(model):
 
         if stripped.startswith("/q"):
             arg = question.strip()[2:].strip() if len(question.strip()) > 2 else None
-            result = handle_bookmarks_command(agent, arg)
+            result = handle_bookmarks_command(agent, arg, sql_mode=sql_mode)
             if result:
                 clean_text, followups = parse_followups(result.text)
                 console.print()
                 console.print(Markdown(clean_text))
                 if agent.last_query_result and agent.last_query_result.get("rows"):
-                    console.print()
+                    count = agent.last_query_result["row_count"]
+                    console.print(f"[dim]({count} row{'s' if count != 1 else ''})[/dim]")
                     render_query_table(agent.last_query_result)
                 _show_followups(followups)
                 last_followups = followups
@@ -494,6 +568,12 @@ def chat(model):
             handle_compare_command(conn)
             continue
 
+        if stripped == "/sql":
+            idx = SQL_MODES.index(sql_mode)
+            sql_mode = SQL_MODES[(idx + 1) % len(SQL_MODES)]
+            console.print(f"[bold]SQL display:[/bold] {sql_mode}")
+            continue
+
         if stripped == "export":
             if agent.last_query_result is None:
                 console.print("[yellow]No query result to export.[/yellow]")
@@ -511,12 +591,13 @@ def chat(model):
 
         # --- Normal question (streamed) ---
         try:
-            result = stream_response(agent, question)
+            result = stream_response(agent, question, sql_mode=sql_mode)
             clean_text, followups = parse_followups(result.text)
 
             # Show Rich table if there's query data
             if agent.last_query_result and agent.last_query_result.get("rows"):
-                console.print()
+                count = agent.last_query_result["row_count"]
+                console.print(f"[dim]({count} row{'s' if count != 1 else ''})[/dim]")
                 render_query_table(agent.last_query_result)
 
             _show_followups(followups)
@@ -527,7 +608,7 @@ def chat(model):
             last_followups = []
 
     # Exit: prompt to save
-    if agent.messages:
+    if agent.messages and not no_save_prompt:
         save_choice = console.input("\nSave this session? (y/N): ").strip().lower()
         if save_choice == "y":
             name = console.input("Session name (optional): ").strip() or None
@@ -552,10 +633,7 @@ def web(port):
     """Launch the Streamlit web interface."""
     import subprocess
 
-    if not DB_PATH.exists():
-        console.print(
-            "[red]Error:[/red] Database not found. Run [bold]dataclaude seed[/bold] first."
-        )
+    if not _ensure_db_or_seed():
         sys.exit(1)
 
     app_path = Path(__file__).resolve().parent / "app.py"

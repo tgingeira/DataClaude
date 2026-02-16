@@ -82,6 +82,8 @@ class StreamEvent:
     """Event emitted during streaming."""
     type: str  # "text_delta", "tool_start", "tool_result", "done"
     data: str = ""
+    sql: str = ""     # SQL query text (on tool_start events)
+    error: bool = False  # Whether tool_result is an error
 
 
 def parse_followups(text: str) -> tuple[str, list[str]]:
@@ -252,7 +254,8 @@ class ChatAgent:
                 tool_results = []
                 for block in response.content:
                     if block.type == "tool_use":
-                        yield StreamEvent(type="tool_start", data=block.name)
+                        sql = block.input.get("query", "") if block.name == "execute_sql" else ""
+                        yield StreamEvent(type="tool_start", data=block.name, sql=sql)
                         result_str, result_dict = handle_tool_call(
                             self.conn, block.name, block.input
                         )
@@ -263,7 +266,7 @@ class ChatAgent:
                             "tool_use_id": block.id,
                             "content": result_str,
                         })
-                        yield StreamEvent(type="tool_result", data=result_str)
+                        yield StreamEvent(type="tool_result", data=result_str, error=(result_dict is None))
                 self.messages.append({"role": "user", "content": tool_results})
                 continue
 

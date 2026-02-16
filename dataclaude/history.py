@@ -2,10 +2,8 @@
 
 import json
 from datetime import datetime
-from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-SESSIONS_DIR = DATA_DIR / "sessions"
+from . import SESSIONS_DIR
 
 
 def _serialize_content(content):

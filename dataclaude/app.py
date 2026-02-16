@@ -17,9 +17,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+from dataclaude import DB_PATH
 from dataclaude.agent import MODELS, DEFAULT_MODEL, ChatAgent, parse_followups
 from dataclaude.bookmarks import BOOKMARKS, get_bookmark
-from dataclaude.db import DB_PATH, get_db_stats, get_schema_description
+from dataclaude.db import get_db_stats, get_schema_description
 from dataclaude.history import list_sessions, load_session, save_session
 
 
