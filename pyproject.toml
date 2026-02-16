@@ -13,6 +13,12 @@ dependencies = [
     "rich",
 ]
 
+[project.optional-dependencies]
+web = [
+    "streamlit>=1.40",
+    "plotly>=5.0",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -546,6 +546,28 @@ def chat(model):
     conn.close()
 
 
+@cli.command()
+@click.option("--port", "-p", default=8501, help="Port to run Streamlit on.")
+def web(port):
+    """Launch the Streamlit web interface."""
+    import subprocess
+
+    if not DB_PATH.exists():
+        console.print(
+            "[red]Error:[/red] Database not found. Run [bold]dataclaude seed[/bold] first."
+        )
+        sys.exit(1)
+
+    app_path = Path(__file__).resolve().parent / "app.py"
+    console.print(f"[bold]Launching DataClaude Web UI on port {port}...[/bold]")
+    subprocess.run([
+        sys.executable, "-m", "streamlit", "run",
+        str(app_path),
+        "--server.port", str(port),
+        "--server.headless", "true",
+    ])
+
+
 def _show_followups(followups: list[str]) -> None:
     """Display follow-up suggestions."""
     if followups:

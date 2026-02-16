@@ -11,6 +11,8 @@ Python CLI tool that uses Claude to answer natural language questions about a no
 - **Rich** for terminal output formatting
 - **prompt-toolkit** for REPL history, arrow keys, tab completion
 - **plotext** for terminal-native charts
+- **Streamlit** for web GUI (optional: `uv sync --extra web`)
+- **Plotly** for interactive web charts (optional, bundled with web)
 - **python-dotenv** for `.env` file loading
 
 ## Project Structure
@@ -25,13 +27,16 @@ dataclaude/           # Flat layout (no src/)
 ├── banner.py         # Intro screen with Unicode block art + DB stats
 ├── bookmarks.py      # Canned query definitions (/q command)
 ├── charts.py         # Terminal chart rendering via plotext
-└── history.py        # Session save/load to JSON
+├── history.py        # Session save/load to JSON
+├── app.py            # Streamlit web GUI (optional)
+└── web_charts.py     # Plotly chart rendering for web GUI
 ```
 
 ## Commands
 ```bash
 uv run dataclaude seed    # Generate SQLite DB with 7 tables (~15k claims)
 uv run dataclaude chat    # Start interactive chat REPL
+uv run dataclaude web     # Launch Streamlit web GUI (requires: uv sync --extra web)
 ```
 
 ## macOS Sequoia + Python 3.13 Workaround
@@ -85,5 +90,14 @@ uv run python -m dataclaude chat
 - Sessions saved to `data/sessions/` as JSON
 - REPL history persisted at `data/.dataclaude_history`
 
+## Web GUI (Streamlit)
+Optional browser-based interface. Install with `uv sync --extra web`, launch with `uv run dataclaude web`.
+
+- `app.py` — main Streamlit app (sidebar + chat interface)
+- `web_charts.py` — Plotly chart rendering (replaces plotext for web)
+- Uses `st.session_state` for agent, messages, and UI state
+- `StreamAdapter` class wraps `ask_stream()` for `st.write_stream()`
+- DB connection cached via `@st.cache_resource` with `check_same_thread=False`
+
 ## Dependencies
-Managed in `pyproject.toml`, installed via `uv sync`.
+Managed in `pyproject.toml`, installed via `uv sync`. Web GUI extras: `uv sync --extra web`.

@@ -53,7 +53,17 @@ Example questions:
 - "Who are the top 5 high-utilizer patients?"
 - "Break down claims by benefit category"
 
-### 3. Chat commands
+### 3. Web GUI (optional)
+
+A browser-based interface with interactive tables, Plotly charts, and clickable follow-ups:
+
+```bash
+uv sync --extra web              # install Streamlit + Plotly
+uv run dataclaude web            # launch on http://localhost:8501
+uv run dataclaude web -p 8502   # custom port
+```
+
+### 4. Chat commands (CLI)
 
 | Command | Description |
 |---|---|
