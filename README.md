@@ -35,7 +35,7 @@ Generate a SQLite database with 7 normalized tables and ~15,000 synthetic claims
 uv run dataclaude seed
 ```
 
-This creates `data/claims.db` with claims spanning all of 2025 across 14 countries, 200 providers, 500 patients, and 8 insurance plans.
+This creates `~/.dataclaude/data/claims.db` (override with `DATACLAUDE_DATA_DIR` env var) with claims spanning all of 2025 across 14 countries, 200 providers, 500 patients, and 8 insurance plans.
 
 ### 2. Chat with your data
 
