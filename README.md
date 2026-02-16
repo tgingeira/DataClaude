@@ -4,20 +4,25 @@ A Python CLI tool that uses Claude to answer natural language questions about me
 
 Ask questions like *"What's the denial rate by diagnosis?"* or *"Compare plan tiers by approval rate"* and get instant answers powered by Claude's SQL generation and interpretation.
 
+## Requirements
+
+- **Python 3.13+**
+- **[uv](https://docs.astral.sh/uv/)** — Python package manager (install: `curl -LsSf https://astral.sh/uv/install.sh | sh`)
+- **[Anthropic API key](https://console.anthropic.com/)** — sign up and create a key
+
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) for Python and dependency management.
-
 ```bash
-# Clone and install
+# 1. Clone the repo
 git clone <repo-url>
 cd DataClaude
+
+# 2. Install dependencies
 uv sync
 
-# Set your Anthropic API key
-echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env
-# or
-export ANTHROPIC_API_KEY="sk-ant-..."
+# 3. Add your API key
+cp .env.example .env
+# Then edit .env and replace sk-ant-your-key-here with your actual key
 ```
 
 ## Usage
@@ -85,6 +90,20 @@ Example questions:
 | **plan_benefits** | 40 | plan_id FK, benefit_category_id FK, coverage_pct, copay, annual_limit |
 | **patients** | 500 | patient_id (text), date_of_birth, gender, country_id FK, plan_id FK |
 | **claims** | 15,000 | patient_id (integer FK), provider_id FK, benefit_category_id FK, claim_date, diagnosis, amount_billed, amount_paid_to_provider, amount_reimbursed_to_patient, patient_responsibility, claim_status |
+
+## Troubleshooting
+
+**`ModuleNotFoundError: No module named 'dataclaude'`** on macOS Sequoia:
+
+macOS Sequoia can mark internal Python files as hidden, breaking the install. Fix with:
+```bash
+cp setup/sitecustomize.py .venv/lib/python3.13/site-packages/
+```
+
+Or use this alternative command which always works:
+```bash
+uv run python -m dataclaude chat
+```
 
 ## License
 
