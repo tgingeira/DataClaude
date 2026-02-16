@@ -34,6 +34,23 @@ uv run dataclaude seed    # Generate SQLite DB with 7 tables (~15k claims)
 uv run dataclaude chat    # Start interactive chat REPL
 ```
 
+## macOS Sequoia + Python 3.13 Workaround
+On macOS Sequoia, `uv` binaries carry the `com.apple.provenance` xattr which propagates
+to files they create. This causes `.pth` files starting with `_` (like `_dataclaude.pth`)
+to get the `UF_HIDDEN` flag. Python 3.13's `site.py` skips hidden `.pth` files, breaking
+editable installs.
+
+**Fix:** A `sitecustomize.py` in `.venv/lib/python3.13/site-packages/` re-processes hidden
+`.pth` files at startup. If the venv is recreated, restore it:
+```bash
+cp setup/sitecustomize.py .venv/lib/python3.13/site-packages/
+```
+
+**Alternative:** Use `python -m` which always adds CWD to `sys.path`:
+```bash
+uv run python -m dataclaude chat
+```
+
 ## Chat Commands
 | Command | Description |
 |---|---|
