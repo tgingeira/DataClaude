@@ -75,6 +75,8 @@ uv run dataclaude web -p 8502   # custom port
 | `/save [name]` | Save current session to JSON |
 | `/load` | Load a saved session |
 | `/compare` | Compare 2 models on the same question |
+| `/sql` | Toggle SQL display (off → on-error → always) |
+| `/cost` | Show session token usage and estimated cost |
 | `export` | Export last query result to CSV |
 | `1`, `2`, `3` | Select a follow-up suggestion |
 | `quit` / `exit` | Exit (prompts to save session) |
