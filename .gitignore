@@ -9,4 +9,4 @@ data/.dataclaude_history
 data/export_*.csv
 .env
 .claude/
-docs/business-case.md
+docs/
