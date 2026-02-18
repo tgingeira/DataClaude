@@ -86,7 +86,7 @@ uv run python -m dataclaude chat
 - Data directory defaults to `~/.dataclaude/data/` (override with `DATACLAUDE_DATA_DIR` env var)
 - Database lives at `<DATA_DIR>/claims.db`
 - `ANTHROPIC_API_KEY` loaded from `.env` via python-dotenv or from environment
-- Default model: `claude-sonnet-4-5-20250929`
+- Default model: `claude-sonnet-4-6`
 - Seed uses fixed random seed (42) for reproducibility
 - Responses are streamed via `Rich.Live` with progressive Markdown rendering
 - Claude suggests 3 follow-up questions after each answer

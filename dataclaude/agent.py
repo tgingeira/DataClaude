@@ -12,8 +12,8 @@ from .db import execute_query, get_schema_description
 
 MODELS = {
     "sonnet": {
-        "id": "claude-sonnet-4-5-20250929",
-        "name": "Claude Sonnet 4.5",
+        "id": "claude-sonnet-4-6",
+        "name": "Claude Sonnet 4.6",
         "description": "Balanced speed and accuracy",
         "strengths": "Good SQL generation, fast responses, cost-effective",
         "weaknesses": "May miss nuance in complex multi-step analysis",
