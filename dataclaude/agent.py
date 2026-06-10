@@ -26,20 +26,45 @@ MODELS = {
         "description": "Fastest and cheapest",
         "strengths": "Very fast, lowest cost, great for simple counts and lookups",
         "weaknesses": "Less accurate on complex queries, may need corrections",
-        "price_input": 0.80,
-        "price_output": 4.0,
+        "price_input": 1.0,
+        "price_output": 5.0,
     },
     "opus": {
         "id": "claude-opus-4-6",
         "name": "Claude Opus 4.6",
         "description": "Most capable",
         "strengths": "Best at complex analysis, multi-step reasoning, detailed insights",
-        "weaknesses": "Slowest, most expensive",
-        "price_input": 15.0,
-        "price_output": 75.0,
+        "weaknesses": "Slower responses, higher cost than Sonnet",
+        "price_input": 5.0,
+        "price_output": 25.0,
     },
 }
 DEFAULT_MODEL = "sonnet"
+
+# Cap on rows serialized into a tool result. Claude sees at most this many rows
+# per query; the full result is still kept locally for /chart and export.
+MAX_TOOL_RESULT_ROWS = 200
+
+# Cache write costs 1.25x input price, cache read costs 0.1x.
+CACHE_WRITE_MULTIPLIER = 1.25
+CACHE_READ_MULTIPLIER = 0.10
+
+
+def calc_cost(
+    model_key: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_creation_tokens: int = 0,
+    cache_read_tokens: int = 0,
+) -> float:
+    """Estimated cost in USD for a call or session."""
+    m = MODELS[model_key]
+    return (
+        input_tokens * m["price_input"]
+        + cache_creation_tokens * m["price_input"] * CACHE_WRITE_MULTIPLIER
+        + cache_read_tokens * m["price_input"] * CACHE_READ_MULTIPLIER
+        + output_tokens * m["price_output"]
+    ) / 1_000_000
 
 EXECUTE_SQL_TOOL = {
     "name": "execute_sql",
@@ -75,6 +100,8 @@ class ChatResponse:
     text: str
     input_tokens: int
     output_tokens: int
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 @dataclass
@@ -88,7 +115,12 @@ class StreamEvent:
 
 def parse_followups(text: str) -> tuple[str, list[str]]:
     """Split response text into clean text and follow-up suggestions."""
-    pattern = r"\n---\n\[1\]\s*(.+?)\n\[2\]\s*(.+?)\n\[3\]\s*(.+?)$"
+    # Lenient about blank lines, longer rules, and bolded [n] markers.
+    pattern = (
+        r"\n-{3,}\s*\n\s*\**\[1\]\**\s*(.+?)"
+        r"\n\s*\**\[2\]\**\s*(.+?)"
+        r"\n\s*\**\[3\]\**\s*(.+?)$"
+    )
     match = re.search(pattern, text.strip())
     if match:
         clean = text[:match.start()].rstrip()
@@ -121,7 +153,10 @@ def build_system_prompt(conn: sqlite3.Connection) -> str:
         "- Denied claims: all payment amounts are 0, patient_responsibility = amount_billed\n"
         "- Pending claims: all payment amounts are 0\n"
         "- Use SQLite-compatible SQL syntax\n"
-        "- If a query returns too many rows, use LIMIT\n\n"
+        "- If a query returns too many rows, use LIMIT\n"
+        f"- Tool results are capped at {MAX_TOOL_RESULT_ROWS} rows; if a result has "
+        '"truncated": true, refine the query with aggregation or LIMIT instead of '
+        "relying on the partial rows\n\n"
         "You are strictly a medical claims data analyst. You must ONLY answer questions "
         "related to the medical claims data in the database. If a user asks about anything "
         "unrelated to the claims data (e.g., general knowledge, coding, creative writing), "
@@ -142,7 +177,19 @@ def handle_tool_call(
     query = tool_input.get("query", "")
     try:
         result = execute_query(conn, query)
-        return json.dumps(result, default=str), result
+        payload = result
+        if result["row_count"] > MAX_TOOL_RESULT_ROWS:
+            payload = {
+                "columns": result["columns"],
+                "rows": result["rows"][:MAX_TOOL_RESULT_ROWS],
+                "row_count": result["row_count"],
+                "truncated": True,
+                "note": (
+                    f"Showing first {MAX_TOOL_RESULT_ROWS} of "
+                    f"{result['row_count']} rows. Refine with aggregation or LIMIT."
+                ),
+            }
+        return json.dumps(payload, default=str), result
     except (ValueError, sqlite3.Error) as e:
         return json.dumps({"error": str(e)}), None
 
@@ -156,9 +203,18 @@ class ChatAgent:
         self.model_key = model
         self.model_config = MODELS[model]
         self.system_prompt = build_system_prompt(conn)
+        # Block-level cache breakpoint: caches the tool definitions + system
+        # prompt prefix so the schema isn't re-billed at full price every call.
+        self.system_param = [{
+            "type": "text",
+            "text": self.system_prompt,
+            "cache_control": {"type": "ephemeral"},
+        }]
         self.messages: list[dict] = []
         self.total_input_tokens = 0
         self.total_output_tokens = 0
+        self.total_cache_creation_tokens = 0
+        self.total_cache_read_tokens = 0
         self.last_query_result: dict | None = None
 
     def load_session_data(self, session_data: dict) -> None:
@@ -166,137 +222,174 @@ class ChatAgent:
         self.messages = session_data.get("messages", [])
         self.total_input_tokens = session_data.get("total_input_tokens", 0)
         self.total_output_tokens = session_data.get("total_output_tokens", 0)
+        self.total_cache_creation_tokens = session_data.get("total_cache_creation_tokens", 0)
+        self.total_cache_read_tokens = session_data.get("total_cache_read_tokens", 0)
 
     def ask(self, question: str) -> ChatResponse:
         """Send a question and return Claude's final text response with token usage."""
+        checkpoint = len(self.messages)
         self.messages.append({"role": "user", "content": question})
         self.last_query_result = None
 
         call_input_tokens = 0
         call_output_tokens = 0
+        call_cache_creation = 0
+        call_cache_read = 0
 
-        while True:
-            response = self.client.messages.create(
-                model=self.model_config["id"],
-                max_tokens=4096,
-                system=self.system_prompt,
-                tools=[EXECUTE_SQL_TOOL],
-                messages=self.messages,
-            )
+        try:
+            while True:
+                response = self.client.messages.create(
+                    model=self.model_config["id"],
+                    max_tokens=4096,
+                    system=self.system_param,
+                    tools=[EXECUTE_SQL_TOOL],
+                    messages=self.messages,
+                )
 
-            call_input_tokens += response.usage.input_tokens
-            call_output_tokens += response.usage.output_tokens
+                call_input_tokens += response.usage.input_tokens
+                call_output_tokens += response.usage.output_tokens
+                call_cache_creation += response.usage.cache_creation_input_tokens or 0
+                call_cache_read += response.usage.cache_read_input_tokens or 0
 
-            # Collect the assistant message
-            self.messages.append({"role": "assistant", "content": response.content})
+                # Collect the assistant message
+                self.messages.append({"role": "assistant", "content": response.content})
 
-            # If the model wants to use a tool, handle it
-            if response.stop_reason == "tool_use":
-                tool_results = []
-                for block in response.content:
-                    if block.type == "tool_use":
-                        result_str, result_dict = handle_tool_call(
-                            self.conn, block.name, block.input
-                        )
-                        if result_dict is not None:
-                            self.last_query_result = result_dict
-                        tool_results.append({
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": result_str,
-                        })
-                self.messages.append({"role": "user", "content": tool_results})
-                continue
+                # If the model wants to use a tool, handle it
+                if response.stop_reason == "tool_use":
+                    tool_results = []
+                    for block in response.content:
+                        if block.type == "tool_use":
+                            result_str, result_dict = handle_tool_call(
+                                self.conn, block.name, block.input
+                            )
+                            if result_dict is not None:
+                                self.last_query_result = result_dict
+                            tool_results.append({
+                                "type": "tool_result",
+                                "tool_use_id": block.id,
+                                "content": result_str,
+                            })
+                    self.messages.append({"role": "user", "content": tool_results})
+                    continue
 
-            # Accumulate session totals
-            self.total_input_tokens += call_input_tokens
-            self.total_output_tokens += call_output_tokens
+                # Accumulate session totals
+                self.total_input_tokens += call_input_tokens
+                self.total_output_tokens += call_output_tokens
+                self.total_cache_creation_tokens += call_cache_creation
+                self.total_cache_read_tokens += call_cache_read
 
-            # Extract text response
-            text_parts = [
-                block.text for block in response.content if block.type == "text"
-            ]
-            return ChatResponse(
-                text="\n".join(text_parts),
-                input_tokens=call_input_tokens,
-                output_tokens=call_output_tokens,
-            )
+                # Extract text response
+                text_parts = [
+                    block.text for block in response.content if block.type == "text"
+                ]
+                return ChatResponse(
+                    text="\n".join(text_parts),
+                    input_tokens=call_input_tokens,
+                    output_tokens=call_output_tokens,
+                    cache_creation_tokens=call_cache_creation,
+                    cache_read_tokens=call_cache_read,
+                )
+        except BaseException:
+            # Roll back to the last complete state so the history never ends
+            # with a tool_use block missing its tool_result (which would 400
+            # every subsequent request) or a dangling re-billed user message.
+            del self.messages[checkpoint:]
+            raise
 
     def ask_stream(self, question: str) -> Generator[StreamEvent, None, ChatResponse]:
         """Stream a response, yielding events. Final return is the ChatResponse."""
+        checkpoint = len(self.messages)
         self.messages.append({"role": "user", "content": question})
         self.last_query_result = None
 
         call_input_tokens = 0
         call_output_tokens = 0
+        call_cache_creation = 0
+        call_cache_read = 0
 
-        while True:
-            with self.client.messages.stream(
-                model=self.model_config["id"],
-                max_tokens=4096,
-                system=self.system_prompt,
-                tools=[EXECUTE_SQL_TOOL],
-                messages=self.messages,
-            ) as stream:
-                # Yield text deltas as they arrive
-                for text in stream.text_stream:
-                    yield StreamEvent(type="text_delta", data=text)
+        try:
+            while True:
+                with self.client.messages.stream(
+                    model=self.model_config["id"],
+                    max_tokens=4096,
+                    system=self.system_param,
+                    tools=[EXECUTE_SQL_TOOL],
+                    messages=self.messages,
+                ) as stream:
+                    # Yield text deltas as they arrive
+                    for text in stream.text_stream:
+                        yield StreamEvent(type="text_delta", data=text)
 
-                # Get the final message for metadata
-                response = stream.get_final_message()
+                    # Get the final message for metadata
+                    response = stream.get_final_message()
 
-            call_input_tokens += response.usage.input_tokens
-            call_output_tokens += response.usage.output_tokens
+                call_input_tokens += response.usage.input_tokens
+                call_output_tokens += response.usage.output_tokens
+                call_cache_creation += response.usage.cache_creation_input_tokens or 0
+                call_cache_read += response.usage.cache_read_input_tokens or 0
 
-            self.messages.append({"role": "assistant", "content": response.content})
+                self.messages.append({"role": "assistant", "content": response.content})
 
-            if response.stop_reason == "tool_use":
-                tool_results = []
-                for block in response.content:
-                    if block.type == "tool_use":
-                        sql = block.input.get("query", "") if block.name == "execute_sql" else ""
-                        yield StreamEvent(type="tool_start", data=block.name, sql=sql)
-                        result_str, result_dict = handle_tool_call(
-                            self.conn, block.name, block.input
-                        )
-                        if result_dict is not None:
-                            self.last_query_result = result_dict
-                        tool_results.append({
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": result_str,
-                        })
-                        yield StreamEvent(type="tool_result", data=result_str, error=(result_dict is None))
-                self.messages.append({"role": "user", "content": tool_results})
-                continue
+                if response.stop_reason == "tool_use":
+                    tool_results = []
+                    for block in response.content:
+                        if block.type == "tool_use":
+                            sql = block.input.get("query", "") if block.name == "execute_sql" else ""
+                            yield StreamEvent(type="tool_start", data=block.name, sql=sql)
+                            result_str, result_dict = handle_tool_call(
+                                self.conn, block.name, block.input
+                            )
+                            if result_dict is not None:
+                                self.last_query_result = result_dict
+                            tool_results.append({
+                                "type": "tool_result",
+                                "tool_use_id": block.id,
+                                "content": result_str,
+                            })
+                            yield StreamEvent(type="tool_result", data=result_str, error=(result_dict is None))
+                    self.messages.append({"role": "user", "content": tool_results})
+                    continue
 
-            # Accumulate session totals
-            self.total_input_tokens += call_input_tokens
-            self.total_output_tokens += call_output_tokens
+                # Accumulate session totals
+                self.total_input_tokens += call_input_tokens
+                self.total_output_tokens += call_output_tokens
+                self.total_cache_creation_tokens += call_cache_creation
+                self.total_cache_read_tokens += call_cache_read
 
-            text_parts = [
-                block.text for block in response.content if block.type == "text"
-            ]
-            full_text = "\n".join(text_parts)
+                text_parts = [
+                    block.text for block in response.content if block.type == "text"
+                ]
+                full_text = "\n".join(text_parts)
 
-            yield StreamEvent(type="done", data=full_text)
+                yield StreamEvent(type="done", data=full_text)
 
-            return ChatResponse(
-                text=full_text,
-                input_tokens=call_input_tokens,
-                output_tokens=call_output_tokens,
-            )
+                return ChatResponse(
+                    text=full_text,
+                    input_tokens=call_input_tokens,
+                    output_tokens=call_output_tokens,
+                    cache_creation_tokens=call_cache_creation,
+                    cache_read_tokens=call_cache_read,
+                )
+        except BaseException:
+            # Covers GeneratorExit (caller interrupted and closed the generator)
+            # and API errors alike: roll back to the last complete state so the
+            # history never ends with a tool_use missing its tool_result (which
+            # would 400 every subsequent request) or a dangling user message.
+            del self.messages[checkpoint:]
+            raise
 
     def get_session_usage(self) -> dict:
         """Return session totals and estimated cost."""
-        price_in = self.model_config["price_input"]
-        price_out = self.model_config["price_output"]
-        cost = (
-            self.total_input_tokens * price_in / 1_000_000
-            + self.total_output_tokens * price_out / 1_000_000
-        )
         return {
             "input_tokens": self.total_input_tokens,
             "output_tokens": self.total_output_tokens,
-            "estimated_cost": cost,
+            "cache_creation_tokens": self.total_cache_creation_tokens,
+            "cache_read_tokens": self.total_cache_read_tokens,
+            "estimated_cost": calc_cost(
+                self.model_key,
+                self.total_input_tokens,
+                self.total_output_tokens,
+                self.total_cache_creation_tokens,
+                self.total_cache_read_tokens,
+            ),
         }

@@ -31,6 +31,8 @@ def save_session(
     model_key: str,
     total_input_tokens: int,
     total_output_tokens: int,
+    total_cache_creation_tokens: int = 0,
+    total_cache_read_tokens: int = 0,
     name: str | None = None,
 ) -> str:
     """Save a session to a JSON file. Returns the file path."""
@@ -54,6 +56,8 @@ def save_session(
         "model": model_key,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
+        "total_cache_creation_tokens": total_cache_creation_tokens,
+        "total_cache_read_tokens": total_cache_read_tokens,
         "message_count": len(messages),
         "messages": serialized_messages,
     }

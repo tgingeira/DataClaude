@@ -41,8 +41,8 @@ def render_plotly_chart(result: dict) -> go.Figure | None:
     df = pd.DataFrame(rows, columns=columns)
 
     # Detect date column
-    first_col_values = [row[0] for row in rows]
-    has_dates = all(_is_date(str(v)) for v in first_col_values[:5] if v is not None)
+    first_col_sample = [row[0] for row in rows[:5] if row[0] is not None]
+    has_dates = bool(first_col_sample) and all(_is_date(str(v)) for v in first_col_sample)
 
     # Find numeric columns (skip first)
     numeric_cols = []
