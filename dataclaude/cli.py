@@ -125,12 +125,15 @@ def build_completer() -> WordCompleter:
     return WordCompleter(words, sentence=True)
 
 
-def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatResponse":
-    """Stream a response with Rich Live display. Returns the ChatResponse."""
-    from .agent import ChatResponse
+def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatResponse | None":
+    """Stream a response with Rich Live display.
 
+    Returns the ChatResponse, or None if the user interrupted before the
+    answer finished (the exchange is then discarded from history).
+    """
     accumulated_text = ""
     result = None
+    done = False  # set once the agent has emitted the final 'done' event
     pending_sql = ""  # stash SQL from tool_start for on-error mode
 
     gen = agent.ask_stream(question)
@@ -163,8 +166,16 @@ def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatRespons
                     pending_sql = ""
                     accumulated_text = ""
                 elif event.type == "done":
+                    done = True
                     live.update(Markdown(event.data))
     except KeyboardInterrupt:
+        if done:
+            # The answer already finished and is kept in history; just collect
+            # the generator's return value instead of discarding the exchange.
+            try:
+                next(gen)
+            except StopIteration as e:
+                return e.value
         # Close the generator so the agent rolls its message history back to
         # the last complete state (a dangling tool_use would 400 later calls).
         gen.close()
@@ -172,10 +183,8 @@ def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatRespons
             "\n[yellow]Interrupted — this exchange was discarded from the "
             "conversation history.[/yellow]"
         )
-        return ChatResponse(text=accumulated_text, input_tokens=0, output_tokens=0)
+        return None
 
-    if result is None:
-        return ChatResponse(text=accumulated_text, input_tokens=0, output_tokens=0)
     return result
 
 
@@ -610,6 +619,10 @@ def chat(model, show_sql, no_history, no_save_prompt):
         # --- Normal question (streamed) ---
         try:
             result = stream_response(agent, question, sql_mode=sql_mode)
+            if result is None:
+                # Interrupted and rolled back: the previous exchange (and its
+                # follow-up suggestions) is still the latest in history.
+                continue
             clean_text, followups = parse_followups(result.text)
 
             # Show Rich table if there's query data

@@ -228,6 +228,7 @@ class ChatAgent:
     def ask(self, question: str) -> ChatResponse:
         """Send a question and return Claude's final text response with token usage."""
         checkpoint = len(self.messages)
+        prev_query_result = self.last_query_result
         self.messages.append({"role": "user", "content": question})
         self.last_query_result = None
 
@@ -294,13 +295,17 @@ class ChatAgent:
             # with a tool_use block missing its tool_result (which would 400
             # every subsequent request) or a dangling re-billed user message.
             del self.messages[checkpoint:]
+            self.last_query_result = prev_query_result
+            self._add_to_totals(call_input_tokens, call_output_tokens, call_cache_creation, call_cache_read)
             raise
 
     def ask_stream(self, question: str) -> Generator[StreamEvent, None, ChatResponse]:
         """Stream a response, yielding events. Final return is the ChatResponse."""
         checkpoint = len(self.messages)
+        prev_query_result = self.last_query_result
         self.messages.append({"role": "user", "content": question})
         self.last_query_result = None
+        completed = False
 
         call_input_tokens = 0
         call_output_tokens = 0
@@ -361,6 +366,9 @@ class ChatAgent:
                 ]
                 full_text = "\n".join(text_parts)
 
+                # The exchange is complete and recorded: closing the generator
+                # while it is paused at the 'done' yield must not roll it back.
+                completed = True
                 yield StreamEvent(type="done", data=full_text)
 
                 return ChatResponse(
@@ -375,8 +383,18 @@ class ChatAgent:
             # and API errors alike: roll back to the last complete state so the
             # history never ends with a tool_use missing its tool_result (which
             # would 400 every subsequent request) or a dangling user message.
-            del self.messages[checkpoint:]
+            if not completed:
+                del self.messages[checkpoint:]
+                self.last_query_result = prev_query_result
+                self._add_to_totals(call_input_tokens, call_output_tokens, call_cache_creation, call_cache_read)
             raise
+
+    def _add_to_totals(self, input_tokens: int, output_tokens: int, cache_creation: int, cache_read: int) -> None:
+        """Count tokens from API calls that finished, even if the exchange is discarded (they were billed)."""
+        self.total_input_tokens += input_tokens
+        self.total_output_tokens += output_tokens
+        self.total_cache_creation_tokens += cache_creation
+        self.total_cache_read_tokens += cache_read
 
     def get_session_usage(self) -> dict:
         """Return session totals and estimated cost."""

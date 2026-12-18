@@ -90,6 +90,8 @@ def get_or_create_agent() -> ChatAgent:
             new_agent.messages = agent.messages
             new_agent.total_input_tokens = agent.total_input_tokens
             new_agent.total_output_tokens = agent.total_output_tokens
+            new_agent.total_cache_creation_tokens = agent.total_cache_creation_tokens
+            new_agent.total_cache_read_tokens = agent.total_cache_read_tokens
         st.session_state.agent = new_agent
 
     return st.session_state.agent
