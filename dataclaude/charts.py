@@ -37,8 +37,8 @@ def render_chart(result: dict) -> str | None:
         return "Need at least 2 columns and some data to chart."
 
     # Check if first column values look like dates
-    first_col_values = [row[0] for row in rows]
-    has_dates = all(_is_date(str(v)) for v in first_col_values[:5] if v is not None)
+    first_col_sample = [row[0] for row in rows[:5] if row[0] is not None]
+    has_dates = bool(first_col_sample) and all(_is_date(str(v)) for v in first_col_sample)
 
     # Find numeric columns (skip first column which is labels/dates)
     numeric_cols = []

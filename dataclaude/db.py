@@ -125,7 +125,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
             "SELECT MIN(claim_date), MAX(claim_date) FROM claims"
         ).fetchone()
         lines.append(f"**Claims date range**: {date_range[0]} to {date_range[1]}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     try:
@@ -135,7 +135,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
         lines.append("\n**Claim statuses**:")
         for s in statuses:
             lines.append(f"  - {s[0]}: {s[1]:,}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     try:
@@ -147,7 +147,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
         lines.append("\n**Top countries by patients**:")
         for c in countries:
             lines.append(f"  - {c[0]}: {c[1]:,}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     try:
@@ -157,7 +157,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
         lines.append("\n**Top provider specialties**:")
         for s in specialties:
             lines.append(f"  - {s[0]}: {s[1]:,}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     try:
@@ -169,7 +169,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
         lines.append("\n**Plan tier enrollment**:")
         for t in tiers:
             lines.append(f"  - {t[0]}: {t[1]:,}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     try:
@@ -181,7 +181,7 @@ def get_schema_description(conn: sqlite3.Connection) -> str:
         lines.append("\n**Claims by benefit category**:")
         for c in categories:
             lines.append(f"  - {c[0]}: {c[1]:,}")
-    except Exception:
+    except sqlite3.Error:
         pass
 
     return "\n".join(lines)

@@ -76,8 +76,8 @@ def render_query_table(result: dict) -> None:
         return
 
     table = Table(show_header=True, header_style="bold cyan", row_styles=["", "dim"])
-    for col in columns:
-        table.add_column(col, justify="right" if _looks_numeric(rows, columns.index(col)) else "left")
+    for idx, col in enumerate(columns):
+        table.add_column(col, justify="right" if _looks_numeric(rows, idx) else "left")
 
     for row in rows:
         table.add_row(*[str(v) for v in row])
@@ -125,12 +125,15 @@ def build_completer() -> WordCompleter:
     return WordCompleter(words, sentence=True)
 
 
-def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatResponse":
-    """Stream a response with Rich Live display. Returns the ChatResponse."""
-    from .agent import ChatResponse
+def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatResponse | None":
+    """Stream a response with Rich Live display.
 
+    Returns the ChatResponse, or None if the user interrupted before the
+    answer finished (the exchange is then discarded from history).
+    """
     accumulated_text = ""
     result = None
+    done = False  # set once the agent has emitted the final 'done' event
     pending_sql = ""  # stash SQL from tool_start for on-error mode
 
     gen = agent.ask_stream(question)
@@ -163,13 +166,25 @@ def stream_response(agent, question: str, sql_mode: str = "off") -> "ChatRespons
                     pending_sql = ""
                     accumulated_text = ""
                 elif event.type == "done":
+                    done = True
                     live.update(Markdown(event.data))
     except KeyboardInterrupt:
-        console.print("\n[yellow]Interrupted.[/yellow]")
-        return ChatResponse(text=accumulated_text, input_tokens=0, output_tokens=0)
+        if done:
+            # The answer already finished and is kept in history; just collect
+            # the generator's return value instead of discarding the exchange.
+            try:
+                next(gen)
+            except StopIteration as e:
+                return e.value
+        # Close the generator so the agent rolls its message history back to
+        # the last complete state (a dangling tool_use would 400 later calls).
+        gen.close()
+        console.print(
+            "\n[yellow]Interrupted — this exchange was discarded from the "
+            "conversation history.[/yellow]"
+        )
+        return None
 
-    if result is None:
-        return ChatResponse(text=accumulated_text, input_tokens=0, output_tokens=0)
     return result
 
 
@@ -219,6 +234,8 @@ def handle_save_command(agent, name_arg: str | None) -> None:
         agent.model_key,
         agent.total_input_tokens,
         agent.total_output_tokens,
+        total_cache_creation_tokens=agent.total_cache_creation_tokens,
+        total_cache_read_tokens=agent.total_cache_read_tokens,
         name=name,
     )
     console.print(f"[green]Session saved to {path}[/green]")
@@ -284,7 +301,7 @@ def handle_chart_command(agent) -> None:
 
 def handle_compare_command(conn) -> None:
     """Handle /compare command — run a question through 2 models side by side."""
-    from .agent import MODELS, ChatAgent
+    from .agent import MODELS, ChatAgent, calc_cost
 
     console.print(Panel("[bold]Comparison Mode[/bold]\nPick 2 models, ask a question, compare results.", border_style="magenta"))
 
@@ -334,13 +351,14 @@ def handle_compare_command(conn) -> None:
         result_b = agent_b.ask(question)
 
     # Display results
-    price_a_in = MODELS[model_a]["price_input"]
-    price_a_out = MODELS[model_a]["price_output"]
-    cost_a = result_a.input_tokens * price_a_in / 1_000_000 + result_a.output_tokens * price_a_out / 1_000_000
-
-    price_b_in = MODELS[model_b]["price_input"]
-    price_b_out = MODELS[model_b]["price_output"]
-    cost_b = result_b.input_tokens * price_b_in / 1_000_000 + result_b.output_tokens * price_b_out / 1_000_000
+    cost_a = calc_cost(
+        model_a, result_a.input_tokens, result_a.output_tokens,
+        result_a.cache_creation_tokens, result_a.cache_read_tokens,
+    )
+    cost_b = calc_cost(
+        model_b, result_b.input_tokens, result_b.output_tokens,
+        result_b.cache_creation_tokens, result_b.cache_read_tokens,
+    )
 
     console.print()
     console.print(Panel(
@@ -521,7 +539,7 @@ def chat(model, show_sql, no_history, no_save_prompt):
 
         stripped = question.strip().lower()
 
-        if stripped in ("quit", "exit", "q"):
+        if stripped in ("quit", "exit", "q", "/quit", "/exit"):
             break
 
         if not question.strip():
@@ -577,14 +595,10 @@ def chat(model, show_sql, no_history, no_save_prompt):
 
         if stripped == "/cost":
             usage = agent.get_session_usage()
-            if usage["input_tokens"] == 0:
+            if usage["input_tokens"] == 0 and usage["output_tokens"] == 0:
                 console.print("[dim]No API calls yet.[/dim]")
             else:
-                console.print(
-                    f"[bold]Session total:[/bold] {usage['input_tokens']:,} in / "
-                    f"{usage['output_tokens']:,} out — "
-                    f"Estimated cost: {format_cost(usage['estimated_cost'])}"
-                )
+                console.print(_format_session_usage(usage))
             continue
 
         if stripped == "export":
@@ -605,6 +619,10 @@ def chat(model, show_sql, no_history, no_save_prompt):
         # --- Normal question (streamed) ---
         try:
             result = stream_response(agent, question, sql_mode=sql_mode)
+            if result is None:
+                # Interrupted and rolled back: the previous exchange (and its
+                # follow-up suggestions) is still the latest in history.
+                continue
             clean_text, followups = parse_followups(result.text)
 
             # Show Rich table if there's query data
@@ -629,12 +647,8 @@ def chat(model, show_sql, no_history, no_save_prompt):
 
     # Session summary
     usage = agent.get_session_usage()
-    if usage["input_tokens"] > 0:
-        console.print(
-            f"\n[bold]Session total:[/bold] {usage['input_tokens']:,} in / "
-            f"{usage['output_tokens']:,} out — "
-            f"Estimated cost: {format_cost(usage['estimated_cost'])}"
-        )
+    if usage["input_tokens"] > 0 or usage["output_tokens"] > 0:
+        console.print("\n" + _format_session_usage(usage))
 
     console.print("Goodbye!")
     conn.close()
@@ -659,6 +673,18 @@ def web(port):
     ])
 
 
+def _format_session_usage(usage: dict) -> str:
+    """Format session totals (with cache reads, when present) for display."""
+    cached = ""
+    if usage.get("cache_read_tokens"):
+        cached = f" / {usage['cache_read_tokens']:,} cached"
+    return (
+        f"[bold]Session total:[/bold] {usage['input_tokens']:,} in / "
+        f"{usage['output_tokens']:,} out{cached} — "
+        f"Estimated cost: {format_cost(usage['estimated_cost'])}"
+    )
+
+
 def _show_followups(followups: list[str]) -> None:
     """Display follow-up suggestions."""
     if followups:
@@ -669,15 +695,21 @@ def _show_followups(followups: list[str]) -> None:
 
 def _show_token_usage(agent, result) -> None:
     """Display per-response token usage."""
-    price_in = agent.model_config["price_input"]
-    price_out = agent.model_config["price_output"]
-    call_cost = (
-        result.input_tokens * price_in / 1_000_000
-        + result.output_tokens * price_out / 1_000_000
+    from .agent import calc_cost
+
+    call_cost = calc_cost(
+        agent.model_key,
+        result.input_tokens,
+        result.output_tokens,
+        result.cache_creation_tokens,
+        result.cache_read_tokens,
     )
+    cached = ""
+    if result.cache_read_tokens:
+        cached = f" / {result.cache_read_tokens:,} cached"
     console.print(
         f"\n[dim]tokens: {result.input_tokens:,} in / "
-        f"{result.output_tokens:,} out "
+        f"{result.output_tokens:,} out{cached} "
         f"({format_cost(call_cost)})[/dim]"
     )
     console.print()

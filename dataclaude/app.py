@@ -36,6 +36,18 @@ def get_db() -> sqlite3.Connection:
     return conn
 
 
+@st.cache_data
+def get_cached_db_stats() -> dict:
+    """DB stats for the sidebar, computed once instead of on every rerun."""
+    return get_db_stats(get_db())
+
+
+@st.cache_data
+def get_cached_schema() -> str:
+    """Schema description for the sidebar, computed once instead of on every rerun."""
+    return get_schema_description(get_db())
+
+
 # ── Session state init ────────────────────────────────────────────────────────
 
 def init_state():
@@ -78,6 +90,8 @@ def get_or_create_agent() -> ChatAgent:
             new_agent.messages = agent.messages
             new_agent.total_input_tokens = agent.total_input_tokens
             new_agent.total_output_tokens = agent.total_output_tokens
+            new_agent.total_cache_creation_tokens = agent.total_cache_creation_tokens
+            new_agent.total_cache_read_tokens = agent.total_cache_read_tokens
         st.session_state.agent = new_agent
 
     return st.session_state.agent
@@ -169,8 +183,7 @@ with st.sidebar:
     st.divider()
 
     # DB stats
-    conn = get_db()
-    stats = get_db_stats(conn)
+    stats = get_cached_db_stats()
     st.metric("Claims", f"{stats['row_count']:,}")
     c1, c2, c3 = st.columns(3)
     c1.metric("Patients", f"{stats['patients']:,}")
@@ -180,7 +193,7 @@ with st.sidebar:
 
     # Schema viewer
     with st.expander("Database Schema"):
-        st.markdown(get_schema_description(conn))
+        st.markdown(get_cached_schema())
 
     st.divider()
 
@@ -215,6 +228,8 @@ with st.sidebar:
                     agent.model_key,
                     agent.total_input_tokens,
                     agent.total_output_tokens,
+                    total_cache_creation_tokens=agent.total_cache_creation_tokens,
+                    total_cache_read_tokens=agent.total_cache_read_tokens,
                     name=save_name or None,
                 )
                 st.success(f"Saved: {path}")
